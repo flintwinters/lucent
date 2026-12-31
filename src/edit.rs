@@ -1,6 +1,78 @@
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers as M};
 use tui_textarea::{CursorMove as Move, TextArea};
 
+fn jump(editor: &mut TextArea, (row, col): (usize, usize)) {
+    editor.cancel_selection();
+    let r = u16::try_from(row).unwrap_or(u16::MAX);
+    let c = u16::try_from(col).unwrap_or(u16::MAX);
+    editor.move_cursor(Move::Jump(r, 0));
+    for _ in usize::from(r)..row {
+        editor.move_cursor(Move::Down)
+    }
+    if row == usize::from(r) {
+        editor.move_cursor(Move::Jump(r, c))
+    }
+    for _ in editor.cursor().1..col {
+        editor.move_cursor(Move::Forward)
+    }
+}
+
+struct Command {
+    cursor: (usize, usize),
+    steps: usize,
+}
+
+#[derive(Default)]
+struct History {
+    undo: std::collections::VecDeque<Command>,
+    redo: Vec<Command>,
+}
+
+impl History {
+    fn record(
+        &mut self,
+        editor: &mut TextArea,
+        replace: bool,
+        edit: impl FnOnce(&mut TextArea) -> bool,
+    ) {
+        let cursor = editor.cursor();
+        let removed = replace && selected(editor) && editor.cut();
+        let steps = usize::from(removed) + usize::from(edit(editor));
+        if steps == 0 {
+            return;
+        }
+        let retained: usize = self.undo.iter().chain(&self.redo).map(|c| c.steps).sum();
+        if !self.redo.is_empty() && retained == editor.max_histories() {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        self.undo.push_back(Command { cursor, steps });
+        let mut used: usize = self.undo.iter().map(|cmd| cmd.steps).sum();
+        while used > editor.max_histories() {
+            used -= self.undo.pop_front().unwrap().steps;
+        }
+    }
+
+    fn undo(&mut self, editor: &mut TextArea) {
+        if let Some(command) = self.undo.pop_back() {
+            for _ in 0..command.steps {
+                assert!(editor.undo());
+            }
+            jump(editor, command.cursor);
+            self.redo.push(command);
+        }
+    }
+
+    fn redo(&mut self, editor: &mut TextArea) {
+        if let Some(command) = self.redo.pop() {
+            for _ in 0..command.steps {
+                assert!(editor.redo());
+            }
+            self.undo.push_back(command);
+        }
+    }
+}
+
 enum Clipboard {
     Text(String),
     Line(String),
@@ -11,48 +83,47 @@ fn selected(editor: &TextArea) -> bool {
 }
 
 impl Clipboard {
-    fn capture(editor: &mut TextArea, key: char) -> Self {
+    fn capture(editor: &mut TextArea, key: char) -> (Self, bool) {
         if key != 'k' && selected(editor) {
-            if key == 'c' {
-                editor.copy()
+            let changed = if key == 'c' {
+                editor.copy();
+                false
             } else {
-                editor.cut();
-            }
-            return Self::Text(editor.yank_text());
+                editor.cut()
+            };
+            return (Self::Text(editor.yank_text()), changed);
         }
         let row = editor.cursor().0;
         let line = editor.lines()[row].clone();
-        if key != 'c' && !editor.is_empty() {
-            editor.cancel_selection();
-            if row + 1 == editor.lines().len() {
-                editor.move_cursor(Move::End);
-                editor.start_selection();
-                editor.move_cursor(Move::Head);
-                editor.move_cursor(Move::Back);
-            } else {
-                editor.move_cursor(Move::Head);
-                editor.start_selection();
-                editor.move_cursor(Move::Down);
-            }
-            editor.cut();
+        if key == 'c' || editor.is_empty() {
+            return (Self::Line(line), false);
         }
-        Self::Line(line)
+        editor.cancel_selection();
+        if row + 1 == editor.lines().len() {
+            editor.move_cursor(Move::End);
+            editor.start_selection();
+            editor.move_cursor(Move::Head);
+            editor.move_cursor(Move::Back);
+        } else {
+            editor.move_cursor(Move::Head);
+            editor.start_selection();
+            editor.move_cursor(Move::Down);
+        }
+        (Self::Line(line), editor.cut())
     }
 
-    fn paste(&self, editor: &mut TextArea) {
+    fn paste(&self, editor: &mut TextArea, replace_selection: bool) -> bool {
         match self {
-            Self::Line(line) if !selected(editor) && !editor.is_empty() => {
+            Self::Line(line) if !replace_selection && !editor.is_empty() => {
                 let (row, col) = editor.cursor();
                 if col > 0 && col == editor.lines()[row].chars().count() {
-                    editor.insert_str(format!("\n{line}"));
+                    editor.insert_str(format!("\n{line}"))
                 } else {
                     editor.move_cursor(Move::Head);
-                    editor.insert_str(format!("{line}\n"));
+                    editor.insert_str(format!("{line}\n"))
                 }
             }
-            Self::Line(text) | Self::Text(text) => {
-                editor.insert_str(text);
-            }
+            Self::Line(text) | Self::Text(text) => editor.insert_str(text),
         }
     }
 }
@@ -61,12 +132,21 @@ impl Clipboard {
 pub struct Editing {
     pub view: crate::markdown::View,
     clipboard: Option<Clipboard>,
+    history: History,
     search: String,
     pub find: Option<String>,
 }
 
 impl Editing {
-    pub fn clear_search(&mut self) {
+    pub fn close_document(&mut self) {
+        self.history = History::default();
+        self.view = Default::default();
+        self.clear_search();
+    }
+    pub fn paste(&mut self, editor: &mut TextArea, text: &str) {
+        self.history.record(editor, true, |e| e.insert_str(text));
+    }
+    fn clear_search(&mut self) {
         self.search.clear();
         self.find = None;
     }
@@ -125,19 +205,7 @@ impl Editing {
             return false;
         };
         let col = editor.lines()[row][..byte].chars().count();
-        editor.cancel_selection();
-        let r = u16::try_from(row).unwrap_or(u16::MAX);
-        let c = u16::try_from(col).unwrap_or(u16::MAX);
-        editor.move_cursor(Move::Jump(r, 0));
-        for _ in usize::from(r)..row {
-            editor.move_cursor(Move::Down)
-        }
-        if row == usize::from(r) {
-            editor.move_cursor(Move::Jump(r, c))
-        }
-        for _ in editor.cursor().1..col {
-            editor.move_cursor(Move::Forward)
-        }
+        jump(editor, (row, col));
         editor.start_selection();
         for _ in self.search.chars() {
             editor.move_cursor(Move::Forward)
@@ -160,18 +228,24 @@ impl Editing {
             (true, K::Char('a')) => editor.select_all(),
             (true, K::Char('v')) => {
                 if let Some(clipboard) = &self.clipboard {
-                    clipboard.paste(editor);
+                    let replace = selected(editor);
+                    self.history
+                        .record(editor, true, |e| clipboard.paste(e, replace));
                 }
             }
             (true, K::Char(key @ ('c' | 'x' | 'k'))) => {
-                self.clipboard = Some(Clipboard::capture(editor, key));
+                self.history.record(editor, false, |e| {
+                    let (content, cut) = Clipboard::capture(e, key);
+                    self.clipboard = Some(content);
+                    cut
+                });
             }
-            (true, K::Char('d')) => {
+            (true, K::Char('d')) => self.history.record(editor, false, |editor| {
                 editor.cancel_selection();
                 let line = format!("\n{}", editor.lines()[editor.cursor().0]);
                 editor.move_cursor(Move::End);
-                editor.insert_str(line);
-            }
+                editor.insert_str(line)
+            }),
             (true, K::Home | K::End | K::Up | K::Down) | (_, K::PageUp | K::PageDown) => {
                 if !shift {
                     editor.cancel_selection()
@@ -201,22 +275,25 @@ impl Editing {
                 }
             }
             (true, K::Backspace) => {
-                editor.delete_word();
+                self.history.record(editor, false, |e| e.delete_word());
             }
             (true, K::Delete) => {
-                editor.delete_next_word();
+                self.history.record(editor, false, |e| e.delete_next_word());
             }
             (true, K::Char('z')) if !shift => {
-                editor.undo();
+                self.history.undo(editor);
             }
             (true, K::Char('y' | 'z' | 'Z')) => {
-                editor.redo();
+                self.history.redo(editor);
             }
             (_, K::Left | K::Right | K::Up | K::Down | K::Home | K::End) => {
                 editor.input(key);
             }
             (false, _) => {
-                editor.input_without_shortcuts(key);
+                let insert = matches!(key.code, K::Enter | K::Tab | K::Char(_))
+                    && !key.modifiers.contains(M::ALT);
+                self.history
+                    .record(editor, insert, |e| e.input_without_shortcuts(key));
             }
             _ => {}
         }
@@ -295,6 +372,70 @@ mod tests {
         assert!(editor.is_empty());
         editing.input(&mut editor, ctrl('v'));
         assert_eq!(editor.lines(), ["café"]);
+    }
+
+    #[test]
+    fn undo_restores_command_start_even_after_navigation() {
+        for key in ['x', 'k', 'd', 'v'] {
+            for row in 0..3 {
+                let mut editing = Editing::default();
+                let original = ["αβγ", "middle", "last"];
+                let mut editor = TextArea::new(original.map(String::from).to_vec());
+                editor.move_cursor(Move::Jump(row, 2));
+                editing.input(&mut editor, ctrl('c'));
+                editing.input(&mut editor, ctrl(key));
+                let after = editor.cursor();
+                editor.move_cursor(Move::Top);
+                editing.input(&mut editor, ctrl('z'));
+                assert_eq!(editor.lines(), original);
+                assert_eq!(editor.cursor(), (row as usize, 2), "Ctrl+{key}");
+                editing.input(&mut editor, ctrl('y'));
+                assert_eq!(editor.cursor(), after);
+            }
+        }
+    }
+
+    #[test]
+    fn replacement_and_forward_delete_restore_the_active_endpoint() {
+        let mut editor = TextArea::new(vec!["abcd".into()]);
+        let mut editing = Editing::default();
+        editor.move_cursor(Move::Jump(0, 3));
+        editor.start_selection();
+        editor.move_cursor(Move::Back);
+        editing.paste(&mut editor, "λ\nβ");
+        assert_eq!(editor.lines(), ["abλ", "βd"]);
+        editing.input(&mut editor, ctrl('z'));
+        assert_eq!(editor.lines(), ["abcd"]);
+        assert_eq!(editor.cursor(), (0, 2));
+        editing.input(&mut editor, KeyEvent::new(K::Delete, M::NONE));
+        editing.input(&mut editor, ctrl('y'));
+        assert_eq!(editor.lines(), ["abd"]);
+        editing.input(&mut editor, ctrl('z'));
+        assert_eq!(editor.lines(), ["abcd"]);
+        assert_eq!(editor.cursor(), (0, 2));
+    }
+
+    #[test]
+    fn branching_at_the_history_limit_keeps_complete_commands() {
+        let mut editor = TextArea::default();
+        editor.set_max_histories(4);
+        let mut editing = Editing::default();
+        for ch in "abcd".chars() {
+            editing.input(&mut editor, KeyEvent::new(K::Char(ch), M::NONE));
+        }
+        for _ in 0..2 {
+            editing.input(&mut editor, ctrl('z'));
+        }
+        editing.paste(&mut editor, "X");
+        for _ in 0..4 {
+            editing.input(&mut editor, ctrl('z'));
+        }
+        assert_eq!(editor.lines(), ["a"]);
+        assert_eq!(editor.cursor(), (0, 1));
+        for _ in 0..4 {
+            editing.input(&mut editor, ctrl('y'));
+        }
+        assert_eq!(editor.lines(), ["abX"]);
     }
 
     #[test]

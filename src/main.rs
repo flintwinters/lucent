@@ -46,7 +46,7 @@ impl App {
         self.query.clear();
         self.selected = 0;
         self.doc = None;
-        self.editing.clear_search();
+        self.editing.close_document();
         Ok(())
     }
 
@@ -197,7 +197,7 @@ impl App {
                     if let Some(query) = &mut self.editing.find {
                         query.push_str(s.lines().next().unwrap_or_default());
                     } else if let Some(d) = &mut self.doc {
-                        d.editor.insert_str(s);
+                        self.editing.paste(&mut d.editor, &s);
                     } else {
                         self.query.extend(s.chars().filter(|c| !c.is_control()));
                         self.selected = 0;
