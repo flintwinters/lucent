@@ -73,7 +73,7 @@ impl App {
                     row + 1,
                     col + 1
                 ),
-                " ^S Save   ^O Notes   ^Z Undo   ^R Redo   ^Q Quit",
+                " ^S Save   ^O Notes   ^Z Undo   Ctrl+Y / Ctrl+Shift+Z Redo   ^Q Quit",
             )
         } else {
             let names = self.matches();
@@ -121,10 +121,13 @@ impl App {
             self.status = " Unsaved changes. Press Ctrl+Q again to discard.".into();
         } else if let Some(doc) = &mut self.doc {
             match (ctrl, key.code) {
-                (true, K::Char('z')) => {
+                (true, K::Char('z')) if !key.modifiers.contains(M::SHIFT) => {
                     doc.editor.undo();
                 }
-                (true, K::Char('u')) => {}
+                (true, K::Char('y' | 'z' | 'Z')) => {
+                    doc.editor.redo();
+                }
+                (true, K::Char('u' | 'r')) => {}
                 (true, K::Char('s')) => {
                     doc.save()?;
                     self.status = " Saved".into();
@@ -220,7 +223,19 @@ fn main() -> io::Result<()> {
         app.library()?
     }
     let mut terminal = ratatui::init();
+    #[cfg(unix)]
+    let enhanced = execute!(
+        io::stdout(),
+        event::PushKeyboardEnhancementFlags(
+            event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        )
+    )
+    .is_ok();
     let result = execute!(io::stdout(), EnableBracketedPaste).and_then(|_| app.run(&mut terminal));
+    #[cfg(unix)]
+    if enhanced {
+        let _ = execute!(io::stdout(), event::PopKeyboardEnhancementFlags);
+    }
     let cleanup = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result.and(cleanup)
@@ -246,6 +261,15 @@ fn create_save_filter_and_reopen() -> io::Result<()> {
     app.key(ctrl('z'))?;
     assert_eq!(app.doc.as_ref().unwrap().editor.lines(), [""]);
     app.key(ctrl('r'))?;
+    assert_eq!(app.doc.as_ref().unwrap().editor.lines(), [""]);
+    app.key(ctrl('y'))?;
+    assert_eq!(app.doc.as_ref().unwrap().editor.lines(), ["λ"]);
+    for c in ['z', 'Z'] {
+        app.key(ctrl('z'))?;
+        assert_eq!(app.doc.as_ref().unwrap().editor.lines(), [""]);
+        app.key(KeyEvent::new(K::Char(c), M::CONTROL | M::SHIFT))?;
+        assert_eq!(app.doc.as_ref().unwrap().editor.lines(), ["λ"]);
+    }
     assert!(!app.key(ctrl('q'))?);
     app.key(ctrl('s'))?;
     app.key(ctrl('o'))?;
