@@ -21,17 +21,32 @@ fn read(path: &PathBuf) -> io::Result<Option<String>> {
     }
 }
 
+fn require_markdown(path: &std::path::Path) -> io::Result<()> {
+    if path.extension().is_some_and(|ext| ext == "md") {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Lucent opens only .md files",
+        ))
+    }
+}
+
 impl Document {
     pub fn open(path: PathBuf, new_note: bool) -> io::Result<Self> {
-        if new_note && path.try_exists()? {
+        require_markdown(&path)?;
+        let exists = path.try_exists()?;
+        if new_note && exists {
             return Err(io::Error::other("Note already exists"));
         }
-        let path = if path.try_exists()? {
-            path.canonicalize()?
+        let path = if exists {
+            let target = path.canonicalize()?;
+            require_markdown(&target)?;
+            target
         } else {
             path
         };
-        let original = read(&path)?;
+        let original = if exists { read(&path)? } else { None };
         let text = original.as_deref().unwrap_or_default();
         if text.contains('\0') {
             return Err(io::Error::other("Binary file"));
@@ -84,7 +99,7 @@ impl Document {
 #[test]
 fn preserves_endings_and_refuses_external_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("notes");
+    let path = dir.path().join("notes.md");
     fs::write(&path, "one\r\n").unwrap();
     let mut doc = Document::open(path.clone(), false).unwrap();
     doc.editor.insert_str("λ");
@@ -93,4 +108,16 @@ fn preserves_endings_and_refuses_external_changes() {
     fs::write(&path, "external").unwrap();
     assert!(doc.save().is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), "external");
+}
+
+#[test]
+fn rejects_non_markdown_before_reading_or_creating() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["notes", "notes.txt", "notes.md.bak", ".md"] {
+        let path = dir.path().join(name);
+        assert!(Document::open(path.clone(), false).is_err());
+        assert!(!path.exists());
+        fs::write(&path, "text").unwrap();
+        assert!(Document::open(path, false).is_err());
+    }
 }

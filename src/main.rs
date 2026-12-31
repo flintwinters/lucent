@@ -33,6 +33,7 @@ impl App {
             if entry.file_type()?.is_file()
                 && let Ok(name) = entry.file_name().into_string()
                 && let Some(title) = name.strip_suffix(".md")
+                && !title.is_empty()
             {
                 names.push(title.to_owned());
             }
@@ -72,7 +73,7 @@ impl App {
                     row + 1,
                     col + 1
                 ),
-                " ^S Save   ^O Notes   ^U Undo   ^R Redo   ^Q Quit",
+                " ^S Save   ^O Notes   ^Z Undo   ^R Redo   ^Q Quit",
             )
         } else {
             let names = self.matches();
@@ -120,6 +121,10 @@ impl App {
             self.status = " Unsaved changes. Press Ctrl+Q again to discard.".into();
         } else if let Some(doc) = &mut self.doc {
             match (ctrl, key.code) {
+                (true, K::Char('z')) => {
+                    doc.editor.undo();
+                }
+                (true, K::Char('u')) => {}
                 (true, K::Char('s')) => {
                     doc.save()?;
                     self.status = " Saved".into();
@@ -134,6 +139,7 @@ impl App {
             match (ctrl, key.code) {
                 (true, K::Char('n')) => {
                     let title = self.query.trim();
+                    let title = title.strip_suffix(".md").unwrap_or(title).trim();
                     if title.is_empty()
                         || title.contains(['/', '\\'])
                         || title.contains(char::is_control)
@@ -197,7 +203,7 @@ fn main() -> io::Result<()> {
     let arg = env::args_os().nth(1);
     if arg.as_deref().is_some_and(|s| s == "--help" || s == "-h") {
         println!(
-            "lucent [FILE]\nOpen a text file or browse Markdown notes in ~/Notes (LUCENT_NOTES)."
+            "lucent [FILE.md]\nOpen a .md file or browse Markdown notes in ~/Notes (LUCENT_NOTES)."
         );
         return Ok(());
     }
@@ -230,9 +236,16 @@ fn create_save_filter_and_reopen() -> io::Result<()> {
     let ctrl = |c| KeyEvent::new(K::Char(c), M::CONTROL);
     let typed = |c| KeyEvent::new(K::Char(c), M::NONE);
     app.library()?;
-    app.key(typed('a'))?;
+    for c in "a.md".chars() {
+        app.key(typed(c))?;
+    }
     app.key(ctrl('n'))?;
     app.key(typed('λ'))?;
+    app.key(ctrl('u'))?;
+    assert_eq!(app.doc.as_ref().unwrap().editor.lines(), ["λ"]);
+    app.key(ctrl('z'))?;
+    assert_eq!(app.doc.as_ref().unwrap().editor.lines(), [""]);
+    app.key(ctrl('r'))?;
     assert!(!app.key(ctrl('q'))?);
     app.key(ctrl('s'))?;
     app.key(ctrl('o'))?;
