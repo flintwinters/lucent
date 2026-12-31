@@ -18,4 +18,6 @@ Type a title and press Ctrl+N to create a note. Enter opens the selected note.
 | Next or previous match | Ctrl+N or Ctrl+P |
 | Clear selection or search | Escape |
 
+Without a selection, Ctrl+C copies the current line and Ctrl+X cuts it. Ctrl+V pastes a whole line above the cursor, or below it at the end of a nonempty line.
+
 Use your terminal's paste shortcut to insert text from other applications.

@@ -1,10 +1,66 @@
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers as M};
 use tui_textarea::{CursorMove as Move, TextArea};
 
+enum Clipboard {
+    Text(String),
+    Line(String),
+}
+
+fn selected(editor: &TextArea) -> bool {
+    editor.selection_range().is_some_and(|(a, b)| a != b)
+}
+
+impl Clipboard {
+    fn capture(editor: &mut TextArea, key: char) -> Self {
+        if key != 'k' && selected(editor) {
+            if key == 'c' {
+                editor.copy()
+            } else {
+                editor.cut();
+            }
+            return Self::Text(editor.yank_text());
+        }
+        let row = editor.cursor().0;
+        let line = editor.lines()[row].clone();
+        if key != 'c' && !editor.is_empty() {
+            editor.cancel_selection();
+            if row + 1 == editor.lines().len() {
+                editor.move_cursor(Move::End);
+                editor.start_selection();
+                editor.move_cursor(Move::Head);
+                editor.move_cursor(Move::Back);
+            } else {
+                editor.move_cursor(Move::Head);
+                editor.start_selection();
+                editor.move_cursor(Move::Down);
+            }
+            editor.cut();
+        }
+        Self::Line(line)
+    }
+
+    fn paste(&self, editor: &mut TextArea) {
+        match self {
+            Self::Line(line) if !selected(editor) && !editor.is_empty() => {
+                let (row, col) = editor.cursor();
+                if col > 0 && col == editor.lines()[row].chars().count() {
+                    editor.insert_str(format!("\n{line}"));
+                } else {
+                    editor.move_cursor(Move::Head);
+                    editor.insert_str(format!("{line}\n"));
+                }
+            }
+            Self::Line(text) | Self::Text(text) => {
+                editor.insert_str(text);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Editing {
     pub view: crate::markdown::View,
-    clipboard: String,
+    clipboard: Option<Clipboard>,
     search: String,
     pub find: Option<String>,
 }
@@ -103,26 +159,12 @@ impl Editing {
             }
             (true, K::Char('a')) => editor.select_all(),
             (true, K::Char('v')) => {
-                if !self.clipboard.is_empty() {
-                    editor.insert_str(&self.clipboard);
+                if let Some(clipboard) = &self.clipboard {
+                    clipboard.paste(editor);
                 }
             }
-            (true, K::Char('c' | 'x' | 'k')) => {
-                if key.code == K::Char('k') {
-                    editor.cancel_selection();
-                    editor.move_cursor(Move::Head);
-                    editor.start_selection();
-                    editor.move_cursor(Move::End);
-                    editor.move_cursor(Move::Forward);
-                }
-                if editor.selection_range().is_some_and(|(a, b)| a != b) {
-                    if key.code == K::Char('c') {
-                        editor.copy()
-                    } else {
-                        editor.cut();
-                    }
-                    self.clipboard = editor.yank_text();
-                }
+            (true, K::Char(key @ ('c' | 'x' | 'k'))) => {
+                self.clipboard = Some(Clipboard::capture(editor, key));
             }
             (true, K::Char('d')) => {
                 editor.cancel_selection();
@@ -236,5 +278,35 @@ mod tests {
         assert_eq!(editor.selection_range(), Some(((1, 4), (1, 5))));
         editing.input(&mut editor, ctrl('n'));
         assert_eq!(editor.selection_range(), Some(((0, 1), (0, 2))));
+    }
+
+    #[test]
+    fn clipboard_without_selection_keeps_lines_intact() {
+        let mut editing = Editing::default();
+        let mut editor = TextArea::new(vec!["café".into()]);
+        editor.move_cursor(Move::Jump(0, 2));
+        editing.input(&mut editor, ctrl('c'));
+        assert_eq!(editor.cursor(), (0, 2));
+        editing.input(&mut editor, ctrl('v'));
+        assert_eq!(editor.lines(), ["café", "café"]);
+        editing.input(&mut editor, ctrl('z'));
+        assert_eq!(editor.lines(), ["café"]);
+        editing.input(&mut editor, ctrl('x'));
+        assert!(editor.is_empty());
+        editing.input(&mut editor, ctrl('v'));
+        assert_eq!(editor.lines(), ["café"]);
+    }
+
+    #[test]
+    fn cut_and_restore_each_line() {
+        for row in 0..3 {
+            let mut editing = Editing::default();
+            let mut editor = TextArea::new(vec!["first".into(), "middle".into(), "last".into()]);
+            editor.move_cursor(Move::Jump(row, 1));
+            editing.input(&mut editor, ctrl('x'));
+            assert_eq!(editor.lines().len(), 2);
+            editing.input(&mut editor, ctrl('v'));
+            assert_eq!(editor.lines(), ["first", "middle", "last"]);
+        }
     }
 }
