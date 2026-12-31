@@ -56,11 +56,7 @@ impl Document {
         } else {
             "\n"
         };
-        let mut editor = TextArea::new(text.split(newline).map(String::from).collect());
-        editor.set_line_number_style(
-            ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray),
-        );
-        editor.set_cursor_line_style(Default::default());
+        let editor = TextArea::new(text.split(newline).map(String::from).collect());
         Ok(Self {
             path,
             editor,

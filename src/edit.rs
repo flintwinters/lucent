@@ -3,6 +3,7 @@ use tui_textarea::{CursorMove as Move, TextArea};
 
 #[derive(Default)]
 pub struct Editing {
+    pub view: crate::markdown::View,
     clipboard: String,
     search: String,
     pub find: Option<String>,
@@ -129,11 +130,22 @@ impl Editing {
                 editor.move_cursor(Move::End);
                 editor.insert_str(line);
             }
-            (true, K::Home | K::End | K::Up | K::Down) => {
+            (true, K::Home | K::End | K::Up | K::Down) | (_, K::PageUp | K::PageDown) => {
                 if !shift {
                     editor.cancel_selection()
                 } else if editor.selection_range().is_none() {
                     editor.start_selection()
+                }
+                if matches!(key.code, K::PageUp | K::PageDown) {
+                    let direction = if key.code == K::PageUp {
+                        Move::Up
+                    } else {
+                        Move::Down
+                    };
+                    for _ in 0..self.view.height.max(1) {
+                        editor.move_cursor(direction);
+                    }
+                    return;
                 }
                 let top = matches!(key.code, K::Home | K::Up);
                 editor.move_cursor(if top { Move::Top } else { Move::Bottom });
@@ -151,10 +163,7 @@ impl Editing {
             (true, K::Char('y' | 'z' | 'Z')) => {
                 editor.redo();
             }
-            (
-                _,
-                K::Left | K::Right | K::Up | K::Down | K::Home | K::End | K::PageUp | K::PageDown,
-            ) => {
+            (_, K::Left | K::Right | K::Up | K::Down | K::Home | K::End) => {
                 editor.input(key);
             }
             (false, _) => {

@@ -1,5 +1,6 @@
 mod document;
 mod edit;
+mod markdown;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode as K, KeyEvent,
@@ -58,7 +59,7 @@ impl App {
             .collect()
     }
 
-    fn draw(&self, f: &mut Frame) {
+    fn draw(&mut self, f: &mut Frame) {
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(0),
@@ -67,7 +68,7 @@ impl App {
         .areas(f.area());
         let (title, help) = if let Some(d) = &self.doc {
             let (row, col) = d.editor.cursor();
-            f.render_widget(&d.editor, body);
+            self.editing.view.render(&d.editor, body, f.buffer_mut());
             (
                 format!(
                     " {}{}   {}:{}",
