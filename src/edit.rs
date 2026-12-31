@@ -151,6 +151,13 @@ impl Editing {
                 editor.move_cursor(if top { Move::Top } else { Move::Bottom });
                 editor.move_cursor(if top { Move::Head } else { Move::End });
             }
+            (true, K::Right) => {
+                let (row, col) = editor.cursor();
+                editor.input(key);
+                if editor.cursor() == (row + 1, 0) && col < editor.lines()[row].chars().count() {
+                    editor.move_cursor(Move::Back);
+                }
+            }
             (true, K::Backspace) => {
                 editor.delete_word();
             }
@@ -180,6 +187,22 @@ mod tests {
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(K::Char(c), M::CONTROL)
+    }
+
+    #[test]
+    fn word_right_stops_before_the_newline() {
+        let mut editor = TextArea::new(vec!["one café".into(), "next".into()]);
+        let mut editing = Editing::default();
+        let right = KeyEvent::new(K::Right, M::CONTROL);
+        editing.input(&mut editor, right);
+        assert_eq!(editor.cursor(), (0, 4));
+        editing.input(&mut editor, right);
+        assert_eq!(editor.cursor(), (0, 8));
+        editing.input(&mut editor, right);
+        assert_eq!(editor.cursor(), (1, 0));
+        editor.move_cursor(Move::Jump(0, 5));
+        editing.input(&mut editor, KeyEvent::new(K::Right, M::CONTROL | M::SHIFT));
+        assert_eq!(editor.selection_range(), Some(((0, 5), (0, 8))));
     }
 
     #[test]
