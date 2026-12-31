@@ -1,4 +1,5 @@
 mod document;
+mod edit;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode as K, KeyEvent,
@@ -22,6 +23,7 @@ struct App {
     selected: usize,
     status: String,
     discard: bool,
+    editing: edit::Editing,
 }
 
 impl App {
@@ -43,6 +45,7 @@ impl App {
         self.query.clear();
         self.selected = 0;
         self.doc = None;
+        self.editing.clear_search();
         Ok(())
     }
 
@@ -73,7 +76,7 @@ impl App {
                     row + 1,
                     col + 1
                 ),
-                " ^S Save   ^O Notes   ^Z Undo   Ctrl+Y / Ctrl+Shift+Z Redo   ^Q Quit",
+                " ^S Save   ^F Find   ^Z Undo   ^Y Redo   ^O Notes   ^Q Quit",
             )
         } else {
             let names = self.matches();
@@ -99,7 +102,9 @@ impl App {
         };
         f.render_widget(Paragraph::new(title).black().on_cyan().bold(), header);
         f.render_widget(
-            if self.status.is_empty() {
+            if let Some(query) = &self.editing.find {
+                Paragraph::new(format!(" Find: {query}▏   Enter Search   Esc Cancel")).cyan()
+            } else if self.status.is_empty() {
                 Paragraph::new(help).cyan()
             } else {
                 Paragraph::new(self.status.as_str()).yellow()
@@ -112,6 +117,12 @@ impl App {
         let confirmed = std::mem::take(&mut self.discard);
         self.status.clear();
         let ctrl = key.modifiers.contains(M::CONTROL);
+        if self.editing.find.is_some()
+            && let Some(doc) = &mut self.doc
+        {
+            self.status = self.editing.prompt(&mut doc.editor, key);
+            return Ok(false);
+        }
         let dirty = self.doc.as_ref().is_some_and(Document::dirty);
         if ctrl && key.code == K::Char('q') {
             if !dirty || confirmed {
@@ -121,13 +132,6 @@ impl App {
             self.status = " Unsaved changes. Press Ctrl+Q again to discard.".into();
         } else if let Some(doc) = &mut self.doc {
             match (ctrl, key.code) {
-                (true, K::Char('z')) if !key.modifiers.contains(M::SHIFT) => {
-                    doc.editor.undo();
-                }
-                (true, K::Char('y' | 'z' | 'Z')) => {
-                    doc.editor.redo();
-                }
-                (true, K::Char('u' | 'r')) => {}
                 (true, K::Char('s')) => {
                     doc.save()?;
                     self.status = " Saved".into();
@@ -135,7 +139,7 @@ impl App {
                 (true, K::Char('o')) if dirty => self.status = " Save before opening notes".into(),
                 (true, K::Char('o')) => self.library()?,
                 _ => {
-                    doc.editor.input(key);
+                    self.editing.input(&mut doc.editor, key);
                 }
             }
         } else {
@@ -189,7 +193,9 @@ impl App {
                 Event::Paste(s) => {
                     self.discard = false;
                     self.status.clear();
-                    if let Some(d) = &mut self.doc {
+                    if let Some(query) = &mut self.editing.find {
+                        query.push_str(s.lines().next().unwrap_or_default());
+                    } else if let Some(d) = &mut self.doc {
                         d.editor.insert_str(s);
                     } else {
                         self.query.extend(s.chars().filter(|c| !c.is_control()));
