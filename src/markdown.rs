@@ -64,12 +64,12 @@ fn follow(first: usize, pos: usize, size: usize) -> usize {
 }
 
 impl View {
-    pub fn render(&mut self, editor: &TextArea, area: Rect, buf: &mut Buffer) {
+    pub fn render(&mut self, editor: &TextArea, markdown: bool, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
         let lines = editor.lines();
-        if self.source.split('\n').ne(lines.iter().map(String::as_str)) {
+        if markdown && self.source.split('\n').ne(lines.iter().map(String::as_str)) {
             self.source = lines.join("\n");
             self.tokens = highlight(&self.source);
         }
@@ -160,7 +160,7 @@ mod tests {
     fn draw(view: &mut View, editor: &TextArea, width: u16, height: u16) -> Buffer {
         let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
-        view.render(editor, area, &mut buf);
+        view.render(editor, true, area, &mut buf);
         buf
     }
 

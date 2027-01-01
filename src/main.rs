@@ -68,7 +68,9 @@ impl App {
         .areas(f.area());
         let (title, help) = if let Some(d) = &self.doc {
             let (row, col) = d.editor.cursor();
-            self.editing.view.render(&d.editor, body, f.buffer_mut());
+            self.editing
+                .view
+                .render(&d.editor, d.markdown(), body, f.buffer_mut());
             (
                 format!(
                     " {}{}   {}:{}",
@@ -210,10 +212,14 @@ impl App {
 }
 
 fn main() -> io::Result<()> {
-    let arg = env::args_os().nth(1);
+    let mut args = env::args_os().skip(1);
+    let arg = args.next();
+    if args.next().is_some() {
+        return Err(io::Error::other("Open one file at a time"));
+    }
     if arg.as_deref().is_some_and(|s| s == "--help" || s == "-h") {
         println!(
-            "lucent [FILE.md]\nOpen a .md file or browse Markdown notes in ~/Notes (LUCENT_NOTES)."
+            "lucent [FILE]\nOpen a UTF-8 text file or browse Markdown notes in ~/Notes (LUCENT_NOTES)."
         );
         return Ok(());
     }
@@ -257,7 +263,9 @@ fn create_save_filter_and_reopen() -> io::Result<()> {
     };
     let ctrl = |c| KeyEvent::new(K::Char(c), M::CONTROL);
     let typed = |c| KeyEvent::new(K::Char(c), M::NONE);
+    fs::write(dir.path().join("unrelated.txt"), "text")?;
     app.library()?;
+    assert!(app.names.is_empty());
     for c in "a.md".chars() {
         app.key(typed(c))?;
     }

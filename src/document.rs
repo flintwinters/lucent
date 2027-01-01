@@ -21,28 +21,17 @@ fn read(path: &PathBuf) -> io::Result<Option<String>> {
     }
 }
 
-fn require_markdown(path: &std::path::Path) -> io::Result<()> {
-    if path.extension().is_some_and(|ext| ext == "md") {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Lucent opens only .md files",
-        ))
-    }
-}
-
 impl Document {
     pub fn open(path: PathBuf, new_note: bool) -> io::Result<Self> {
-        require_markdown(&path)?;
         let exists = path.try_exists()?;
         if new_note && exists {
             return Err(io::Error::other("Note already exists"));
         }
         let path = if exists {
-            let target = path.canonicalize()?;
-            require_markdown(&target)?;
-            target
+            if !path.is_file() {
+                return Err(io::Error::other("Expected a regular text file"));
+            }
+            path.canonicalize()?
         } else {
             path
         };
@@ -62,6 +51,11 @@ impl Document {
             editor,
             original,
             newline,
+        })
+    }
+    pub fn markdown(&self) -> bool {
+        self.path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
         })
     }
     pub fn dirty(&self) -> bool {
@@ -107,13 +101,17 @@ fn preserves_endings_and_refuses_external_changes() {
 }
 
 #[test]
-fn rejects_non_markdown_before_reading_or_creating() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["notes", "notes.txt", "notes.md.bak", ".md"] {
+fn direct_files_accept_utf8_and_reject_binary_data() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for name in ["COMMIT_EDITMSG", "notes.txt", ".gitconfig"] {
         let path = dir.path().join(name);
-        assert!(Document::open(path.clone(), false).is_err());
-        assert!(!path.exists());
-        fs::write(&path, "text").unwrap();
+        let mut doc = Document::open(path.clone(), false)?;
+        assert!(!doc.markdown());
+        doc.editor.insert_str("# λ");
+        doc.save()?;
+        assert_eq!(Document::open(path.clone(), false)?.editor.lines(), ["# λ"]);
+        fs::write(&path, b"a\0b")?;
         assert!(Document::open(path, false).is_err());
     }
+    Ok(())
 }

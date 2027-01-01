@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lucent
+GenericName=Text Editor
+Exec=/usr/local/bin/lucent %f
+Terminal=true
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-markdown;
